@@ -1246,7 +1246,106 @@ fn path_for_resource_helper(
         }
     }
 
+    // Nothing in the bundle matches, under any name casing, in any directory.
+    // Say what *is* there before giving up: "returning NULL" on its own cannot
+    // distinguish a search that looked in the wrong place from a copy of the
+    // app that simply does not contain the file, and a listing of the bundle is
+    // not something anyone can produce from an iOS device.
+    log_missing_resource_context(env, bundle, directory, path_str.as_ref());
+
     nil
+}
+
+/// Explain a bundle resource miss, once per subdirectory.
+///
+/// Rate-limited the same way as the miss log in
+/// [crate::frameworks::core_foundation::cf_bundle]: Gamevil's WIPI loader
+/// retries a failed resource hundreds of times a second, and the interesting
+/// part — which directories exist and what is in them — is the same every time.
+fn log_missing_resource_context(env: &mut Environment, bundle: id, directory: id, requested: &str) {
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    /// Distinct subdirectories reported. A game that probes for optional files
+    /// all over its bundle would otherwise turn this into the whole log.
+    const MAX_DIRECTORIES: usize = 12;
+    /// Names listed per directory. Enough to recognise what a directory holds
+    /// without printing a thousand-file bundle.
+    const MAX_ENTRIES: usize = 40;
+
+    let subdir = if directory == nil {
+        String::new()
+    } else {
+        ns_string::to_rust_string(env, directory).into_owned()
+    };
+
+    {
+        let mut guard = SEEN.lock().unwrap();
+        let seen = guard.get_or_insert_with(HashSet::new);
+        if seen.contains(&subdir) || seen.len() >= MAX_DIRECTORIES {
+            return;
+        }
+        seen.insert(subdir.clone());
+    }
+
+    let resource_root: id = msg![env; bundle resourcePath];
+    if resource_root == nil {
+        return;
+    }
+    let root = ns_string::to_rust_string(env, resource_root).into_owned();
+    let dir_path = if subdir.is_empty() {
+        root.clone()
+    } else {
+        format!("{root}/{subdir}")
+    };
+
+    let listing: Option<Vec<String>> = env
+        .fs
+        .enumerate(crate::fs::GuestPath::new(&dir_path))
+        .ok()
+        .map(|entries| entries.map(str::to_string).collect());
+
+    let Some(mut entries) = listing else {
+        // The directory the app named is not in the bundle at all, so list the
+        // top level instead: that is where a differently-named or missing
+        // folder shows up.
+        let top_level: Option<Vec<String>> = env
+            .fs
+            .enumerate(crate::fs::GuestPath::new(&root))
+            .ok()
+            .map(|entries| entries.map(str::to_string).collect());
+        let top_level = match top_level {
+            Some(mut names) => {
+                names.sort();
+                names.join(", ")
+            }
+            None => "<unreadable>".to_string(),
+        };
+        log!(
+            "NSBundle: {:?} not found, and the directory {:?} it was asked for does not exist in \
+             this app's bundle. The bundle's top level holds: {}",
+            requested,
+            dir_path,
+            top_level
+        );
+        return;
+    };
+
+    entries.sort();
+    let total = entries.len();
+    entries.truncate(MAX_ENTRIES);
+    log!(
+        "NSBundle: {:?} not found, and no file of that name exists anywhere in the bundle. \
+         {:?} holds {} entries{}: {}",
+        requested,
+        dir_path,
+        total,
+        if total > MAX_ENTRIES {
+            ", the first of which are"
+        } else {
+            ""
+        },
+        entries.join(", ")
+    );
 }
 
 /// Helper function which loads a `strings` file from an `dict_url` and parses

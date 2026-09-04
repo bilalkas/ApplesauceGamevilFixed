@@ -379,6 +379,48 @@ fn touchhle_find_cocos_touch_target(env: &mut Environment, root: id) -> id {
     if touchhle_cocos_is_gl_or_game_view_name(&class_name) { root } else { nil }
 }
 
+/// Name the view a touch landed on, for the first [MAX_LOGGED] touches.
+///
+/// Which view wins the hit test is the whole difference between "the app got
+/// the tap and ignored it" and "the tap never reached the app". A log that only
+/// records the actions a `UIControl` dispatched cannot tell those apart: a tap
+/// that lands on nothing leaves no trace in it at all.
+///
+/// Capped rather than gated behind `log_dbg!`, because enabling a module there
+/// costs two blocking writes for *every* line it has and starves the run loop
+/// of the time it needs to dispatch touches in the first place — see
+/// [crate::log::ENABLED_MODULES]. A couple of hundred lines across a session is
+/// nothing next to that.
+fn log_touch_target(env: &mut Environment, view: id, location: CGPoint) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static LOGGED: AtomicUsize = AtomicUsize::new(0);
+    const MAX_LOGGED: usize = 200;
+
+    let count = LOGGED.fetch_add(1, Ordering::Relaxed);
+    if count > MAX_LOGGED {
+        return;
+    }
+    if count == MAX_LOGGED {
+        log!("Touch down: {} touches logged, no more will be.", MAX_LOGGED);
+        return;
+    }
+
+    let class: crate::objc::Class = msg![env; view class];
+    let class_name = env.objc.get_class_name(class).to_owned();
+    let frame: CGRect = msg![env; view frame];
+    log!(
+        "Touch down at ({:.1}, {:.1}) in the window went to {} {:?}, frame ({:.1}, {:.1}) {:.1}x{:.1}",
+        location.x,
+        location.y,
+        class_name,
+        view,
+        frame.origin.x,
+        frame.origin.y,
+        frame.size.width,
+        frame.size.height
+    );
+}
+
 fn handle_touches_down(env: &mut Environment, map: HashMap<FingerId, Coords>) {
     let pool: id = msg_class![env;
         NSAutoreleasePool new];
@@ -534,6 +576,8 @@ fn handle_touches_down(env: &mut Environment, map: HashMap<FingerId, Coords>) {
                 f,
             );
         }
+
+        log_touch_target(env, view, location_in_window);
 
         let is_multi_touch_enabled: bool = msg![env; view isMultipleTouchEnabled];
         if !is_multi_touch_enabled && !touchhle_cocos_should_allow_multitouch(env, view)
