@@ -408,16 +408,24 @@ fn log_touch_target(env: &mut Environment, view: id, location: CGPoint) {
     let class: crate::objc::Class = msg![env; view class];
     let class_name = env.objc.get_class_name(class).to_owned();
     let frame: CGRect = msg![env; view frame];
+    // `CGPoint` and `CGRect` are packed ABI types. Copying their scalar fields
+    // prevents `format_args!` from forming unaligned references to them.
+    let location_x = location.x;
+    let location_y = location.y;
+    let frame_x = frame.origin.x;
+    let frame_y = frame.origin.y;
+    let frame_width = frame.size.width;
+    let frame_height = frame.size.height;
     log!(
         "Touch down at ({:.1}, {:.1}) in the window went to {} {:?}, frame ({:.1}, {:.1}) {:.1}x{:.1}",
-        location.x,
-        location.y,
+        location_x,
+        location_y,
         class_name,
         view,
-        frame.origin.x,
-        frame.origin.y,
-        frame.size.width,
-        frame.size.height
+        frame_x,
+        frame_y,
+        frame_width,
+        frame_height
     );
 }
 
